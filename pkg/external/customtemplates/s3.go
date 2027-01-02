@@ -102,19 +102,14 @@ func downloadToFile(downloader *manager.Downloader, targetDirectory, bucket, key
 		return err
 	}
 
-	// Set up the local file
-	fd, err := os.Create(file)
-	if err != nil {
+	// Download into memory first so a failed download neither truncates a
+	// previously synced template nor leaves a partial file behind.
+	buf := manager.NewWriteAtBuffer(nil)
+	if _, err := downloader.Download(context.TODO(), buf, &s3.GetObjectInput{Bucket: &bucket, Key: &key}); err != nil {
 		return err
 	}
-	defer func() {
-		_ = fd.Close()
-	}()
 
-	// Download the file using the AWS SDK for Go
-	_, err = downloader.Download(context.TODO(), fd, &s3.GetObjectInput{Bucket: &bucket, Key: &key})
-
-	return err
+	return os.WriteFile(file, buf.Bytes(), 0644)
 }
 
 // safeJoinWithinDirectory joins relPath to baseDir and ensures the resulting

@@ -264,3 +264,36 @@ func TestS3DownloadContinuesAfterFailure(t *testing.T) {
 		})
 	}
 }
+
+func TestS3DownloadFailureKeepsLocalFiles(t *testing.T) {
+	previous := config.DefaultConfig.CustomS3TemplatesDirectory
+	t.Cleanup(func() { config.DefaultConfig.CustomS3TemplatesDirectory = previous })
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/bucket", "/bucket/":
+			_, _ = fmt.Fprint(w, `<ListBucketResult><Contents><Key>synced.yaml</Key></Contents><Contents><Key>new.yaml</Key></Contents></ListBucketResult>`)
+		default:
+			http.Error(w, `<Error><Code>AccessDenied</Code></Error>`, http.StatusForbidden)
+		}
+	}))
+	defer server.Close()
+
+	config.DefaultConfig.CustomS3TemplatesDirectory = t.TempDir()
+	bucketDir := filepath.Join(config.DefaultConfig.CustomS3TemplatesDirectory, "bucket")
+	require.NoError(t, os.MkdirAll(bucketDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(bucketDir, "synced.yaml"), []byte("id: synced"), 0o644))
+
+	client := s3.New(s3.Options{
+		BaseEndpoint: aws.String(server.URL),
+		Credentials:  aws.AnonymousCredentials{},
+		Region:       "us-east-1",
+		UsePathStyle: true,
+	})
+	(&customTemplateS3Bucket{s3Client: client, bucketName: "bucket"}).Download(context.Background())
+
+	got, err := os.ReadFile(filepath.Join(bucketDir, "synced.yaml"))
+	require.NoError(t, err)
+	require.Equal(t, "id: synced", string(got), "a failed download must not truncate the synced template")
+	require.NoFileExists(t, filepath.Join(bucketDir, "new.yaml"), "a failed download must not leave a file behind")
+}
